@@ -163,15 +163,36 @@ function shuffle(arr) {
   }
   return a;
 }
+// Marks per topic in a generated mock, following the MSc Ag entrance syllabus weightage
+// (General Knowledge, 2 marks, is left out for now). Plant Science covers both
+// Agronomy (9) and Agricultural Botany & Ecology (9). Genetics covers Plant Breeding (9).
+const TOPIC_WEIGHTS = {
+  'Animal Science': 9,
+  'Bio Chemistry & Crop Physiology': 4,
+  'Economics': 9,
+  'Entomology': 9,
+  'Extension & Sociology': 9,
+  'Genetics': 9,
+  'Horticulture': 9,
+  'Plant Pathology': 9,
+  'Plant Science': 18,
+  'Soil Science': 9,
+  'Statistics & Mathematics': 4
+};
+function generatedSetSize() {
+  return QUIZ_DATA.filter(s => s.kind === 'topic').reduce((n, s) => n + (TOPIC_WEIGHTS[s.title] || 0), 0);
+}
 function generateMockSet(avoidRepeats) {
   const topics = QUIZ_DATA.filter(s => s.kind === 'topic');
   const used = new Set(avoidRepeats ? loadUsedQuestions() : []);
   const picked = [];
   let fellBack = false;
   topics.forEach(topic => {
+    const need = TOPIC_WEIGHTS[topic.title] || 0;
+    if (!need) return;
     let pool = topic.questions.filter(q => !used.has(`${topic.title}::${q.qn}`));
-    if (pool.length < 12) { pool = topic.questions; fellBack = true; }
-    shuffle(pool).slice(0, 12).forEach(q => picked.push({ ...q, topic: topic.title }));
+    if (pool.length < need) { pool = topic.questions; fellBack = true; }
+    shuffle(pool).slice(0, need).forEach(q => picked.push({ ...q, topic: topic.title }));
   });
   const allUsed = new Set(loadUsedQuestions());
   picked.forEach(q => allUsed.add(`${q.topic}::${q.qn}`));
@@ -182,7 +203,7 @@ function generateMockSet(avoidRepeats) {
     kind: 'generated',
     id: Date.now(),
     title: `Generated Set ${existing.length + 1}`,
-    subtitle: `${picked.length} questions · 12 per topic${fellBack ? ' (topic pool exhausted, some repeats included)' : ''}`,
+    subtitle: `${picked.length} questions · weighted by syllabus${fellBack ? ' (topic pool exhausted, some repeats included)' : ''}`,
     questions: shuffle(picked)
   };
   existing.push(newSet);
@@ -250,7 +271,7 @@ function renderHome() {
 
   const generateBar = state.homeTab === 'generated' ? `
     <div class="panel p-4 mb-5 flex flex-col sm:flex-row sm:items-center gap-3">
-      <p class="text-sm" style="color:var(--ink-soft)">Build a new ${QUIZ_DATA.filter(s => s.kind === 'topic').length * 12}-question mock (12 from each of the ${QUIZ_DATA.filter(s => s.kind === 'topic').length} topics):</p>
+      <p class="text-sm" style="color:var(--ink-soft)">Build a new ${generatedSetSize()}-question mock, weighted by the MSc Ag syllabus marks (General Knowledge not included yet):</p>
       <button class="btn btn-primary w-full sm:w-auto" data-action="generate-set" data-mode="avoid">Generate (avoid repeats)</button>
       <button class="btn btn-ghost w-full sm:w-auto" data-action="generate-set" data-mode="allow">Generate (allow repeats)</button>
     </div>` : '';
