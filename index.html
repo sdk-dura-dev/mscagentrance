@@ -242,6 +242,68 @@ async function downloadSetCsv(i) {
   }
 }
 
+// ---------- PDF test paper ----------
+// Opens a print-ready test paper (questions, then an answer key on its own page)
+// in a new tab and calls the browser's print dialog, where "Save as PDF" is chosen.
+function buildTestPaperHtml(set) {
+  const letters = ['a', 'b', 'c', 'd'];
+  const total = set.questions.length;
+  const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  const body = set.questions.map((q, n) => {
+    const opts = letters.filter(l => q.options[l]).map(l =>
+      `<li><span class="l">${l.toUpperCase()}</span><span>${escapeHtml(q.options[l])}</span></li>`).join('');
+    const topic = q.topic ? `<div class="topic">${escapeHtml(q.topic)}</div>` : '';
+    return `<div class="q"><div class="qt"><span class="n">${n + 1}.</span><span>${escapeHtml(q.q)}</span></div>${topic}<ul>${opts}</ul></div>`;
+  }).join('');
+  const key = set.questions.map((q, n) =>
+    `<div class="k"><b>${n + 1}</b> ${escapeHtml((q.answer || '').toUpperCase())}</div>`).join('');
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<title>${escapeHtml(set.title)} - MSc Ag Test Paper</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm; }
+  * { box-sizing: border-box; }
+  body { font-family: Georgia, 'Times New Roman', serif; color: #111; font-size: 11pt; line-height: 1.4; margin: 0; }
+  header { border-bottom: 2px solid #222; padding-bottom: 8px; margin-bottom: 14px; }
+  h1 { font-size: 18pt; margin: 0 0 2px; }
+  .meta { font-size: 9.5pt; color: #444; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .name { margin-top: 10px; font-size: 10pt; display: flex; gap: 24px; }
+  .name span { flex: 1; border-bottom: 1px solid #555; padding-bottom: 12px; }
+  .q { break-inside: avoid; page-break-inside: avoid; margin: 0 0 11px; }
+  .qt { display: flex; gap: 6px; font-weight: 600; }
+  .n { flex: none; min-width: 2.2em; text-align: right; }
+  .topic { margin-left: calc(2.2em + 6px); font: 8pt sans-serif; color: #777; text-transform: uppercase; letter-spacing: .04em; }
+  ul { list-style: none; margin: 3px 0 0 calc(2.2em + 6px); padding: 0; }
+  li { display: flex; gap: 6px; }
+  .l { flex: none; width: 1.3em; font-weight: 600; }
+  .key { break-before: page; page-break-before: always; }
+  .key h2 { font-size: 15pt; margin: 0 0 10px; border-bottom: 1px solid #222; padding-bottom: 4px; }
+  .grid { columns: 5; column-gap: 10px; }
+  .k { break-inside: avoid; padding: 2px 0; font-size: 10.5pt; }
+  .k b { display: inline-block; min-width: 2em; }
+  @media screen { body { max-width: 780px; margin: 24px auto; padding: 0 16px; } }
+</style></head><body>
+<header>
+  <h1>${escapeHtml(set.title)}</h1>
+  <div class="meta"><span>MSc Ag Entrance Preparation · ${escapeHtml(set.subtitle || '')}</span><span>${total} questions · ${date}</span></div>
+  <div class="name"><span>Name:</span><span>Date:</span><span>Score:</span></div>
+</header>
+${body}
+<section class="key"><h2>Answer Key</h2><div class="grid">${key}</div></section>
+</body></html>`;
+}
+function downloadSetPdf(i) {
+  const set = QUIZ_DATA[i];
+  if (!set) return;
+  const w = window.open('', '_blank');
+  if (!w) { showConfirm('Your browser blocked the PDF window. Allow pop-ups for this site and try again.', { hideCancel: true }); return; }
+  w.document.open();
+  w.document.write(buildTestPaperHtml(set));
+  w.document.close();
+  w.focus();
+  // Give the new tab a moment to lay out before opening the print dialog (choose "Save as PDF").
+  setTimeout(() => { try { w.print(); } catch (e) { console.error('PDF print failed', e); } }, 400);
+}
+
 // ---------- scoring ----------
 function computeResults(setIndex) {
   const set = QUIZ_DATA[setIndex];
@@ -298,6 +360,7 @@ function renderHome() {
       actions = `<button class="btn btn-primary" data-action="start-set" data-idx="${i}">Start</button>`;
     }
     if (set.kind === 'generated') {
+      actions += `<button class="btn btn-ghost" data-action="download-pdf" data-idx="${i}">Download PDF</button>`;
       actions += `<button class="btn btn-ghost" data-action="download-csv" data-idx="${i}">Download CSV</button>`;
     }
     return `
@@ -559,6 +622,7 @@ app.addEventListener('click', e => {
   if (action === 'home-tab') { state.homeTab = el.dataset.tab; render(); }
   else if (action === 'generate-set') { generateMockSet(el.dataset.mode === 'avoid'); render(); }
   else if (action === 'download-csv') { downloadSetCsv(idx); }
+  else if (action === 'download-pdf') { downloadSetPdf(idx); }
   else if (action === 'toggle-palette') { state.paletteOpen = !isPaletteOpen(); render(); }
   else if (action === 'start-set') startSet(idx, false);
   else if (action === 'resume-set') startSet(idx, false);
