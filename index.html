@@ -128,7 +128,18 @@ const state = { view: 'home', setIndex: null, resultsFilter: 'all' };
 let timerHandle = null;
 
 // ---------- storage ----------
-const key = i => `mscag:progress:${i}`;
+// Progress is keyed by a stable set id (not the list position), so adding sets or syncing devices never mixes them up.
+const setId = s => s.kind === 'generated' ? `gen:${s.id}` : s.kind === 'review' ? 'review' : `${s.kind}:${s.title}`;
+const key = i => `mscag:progress:${setId(QUIZ_DATA[i])}`;
+// One-time move of progress saved under the old position-based keys.
+try {
+  QUIZ_DATA.forEach((s, i) => {
+    const old = localStorage.getItem(`mscag:progress:${i}`);
+    if (old === null) return;
+    if (localStorage.getItem(key(i)) === null) localStorage.setItem(key(i), old);
+    localStorage.removeItem(`mscag:progress:${i}`);
+  });
+} catch (e) {}
 function loadProgress(i) {
   try { const raw = localStorage.getItem(key(i)); return raw ? JSON.parse(raw) : null; }
   catch (e) { return null; }
@@ -668,5 +679,7 @@ document.addEventListener('keydown', e => {
 
 render();
 </script>
+<script src="config.js"></script>
+<script src="tracking.js"></script>
 </body>
 </html>
