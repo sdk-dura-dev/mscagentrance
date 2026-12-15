@@ -591,6 +591,13 @@ function showConfirm(message, opts = {}) {
 
 let lastViewKey = '';
 function render() {
+  if (window.Progress?.locked()) {
+    window.Progress.renderGate();
+    app.classList.remove('quiz-mode', 'max-w-6xl');
+    app.classList.add('max-w-3xl');
+    lastViewKey = '';
+    return;
+  }
   if (state.view === 'home') renderHome();
   else if (state.view === 'quiz') renderQuiz();
   else if (state.view === 'results') renderResults();
