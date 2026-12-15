@@ -41,11 +41,14 @@ test, then open **My progress**. The line under the title should say **Synced**.
 If you changed an environment variable, redeploy in Vercel first.
 
 ## Notes
-- Without the two variables (or on GitHub Pages) the app works as before and keeps
-  progress in the browser only.
+- Without the two variables (or on GitHub Pages) there is no sign-in: the app is open
+  to anyone and keeps progress in the browser only. Turn GitHub Pages off if you do
+  not want that copy.
 - Progress saved on the GitHub Pages address stays there: browsers keep each site's
   storage separate, so the Vercel site starts empty.
-- Anyone with the address can use the tests, but only allowed emails can save to or
-  read from the database.
+- The app shows only a sign-in button until you sign in with an allowed email. After
+  that it stays open on that phone, also without internet, until you sign out.
+- The lock hides the screens. It does not encrypt what is saved on the phone, and the
+  questions remain public in the GitHub repository.
 - Free Supabase projects pause after a period without use; resume it from the
   Supabase dashboard if sync stops working.

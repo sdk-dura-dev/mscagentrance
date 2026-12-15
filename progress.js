@@ -1,21 +1,27 @@
 // Progress tracking: attempt history, progress views, Google sign-in and Supabase sync.
-// Local-first: everything is saved in this browser; when Supabase is configured
-// (see SETUP.md) and you are signed in, it is also synced to your account.
+// Local-first: everything is saved in this browser and synced to your account.
+// When Supabase is configured (see SETUP.md) the app is locked until you sign in
+// with an allowed account. The lock hides the screens; it does not encrypt the data.
 (function () {
   'use strict';
   const SUPABASE_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js';
-  const K = { attempts: 'mscag:attempts', dirty: 'mscag:dirty', stamps: 'mscag:stamps', owner: 'mscag:owner', backfilled: 'mscag:backfilled' };
+  const K = { attempts: 'mscag:attempts', dirty: 'mscag:dirty', stamps: 'mscag:stamps', owner: 'mscag:owner', backfilled: 'mscag:backfilled', access: 'mscag:access' };
 
   let db = null, user = null, role = null;
   let status = 'local'; // local | signed-out | syncing | synced | offline | denied
   let pushTimer = null, syncing = null, applying = false;
   let tab = 'overview', adminRows = null;
+  let connecting = false;
 
   const read = (k, fallback) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } };
   const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
   const uid = () => (crypto.randomUUID ? crypto.randomUUID()
     : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random() * 16 | 0).toString(16)));
   const attempts = () => read(K.attempts, []);
+  // checking | signed-out | denied | unreachable | open. A browser that has already been
+  // let in starts open, so the app keeps working offline until you sign out.
+  let gate = read(K.access, null) ? 'open' : 'checking';
+  const locked = () => gate !== 'open';
 
   // ---------- set identity ----------
   // Saved progress is indexed by position; positions of generated sets differ between
@@ -189,7 +195,10 @@
       setStatus('syncing');
       const me = await must(db.from('allowed_users').select('role'));
       role = me[0] ? me[0].role : null;
-      if (!role) { setStatus('denied'); return; }
+      if (!role) { write(K.access, null); setStatus('denied'); setGate('denied'); return; }
+      claimBrowser(user.id);
+      write(K.access, user.email);
+      setGate('open');
 
       const mine = q => q.eq('user_id', user.id);
       const rows = await fetchAll('app_state', 'key,value,updated_at', q => mine(q).order('key'));
@@ -217,6 +226,7 @@
 
   function fail(e) {
     console.error('Sync failed', e);
+    if (gate === 'checking') setGate('unreachable');
     setStatus(navigator.onLine === false ? 'offline' : 'error');
   }
   // Redraw home and progress screens only; redrawing a test or results screen would
@@ -228,16 +238,33 @@
   }
 
   // ---------- auth ----------
+  function setGate(next) {
+    if (gate === next) return;
+    gate = next;
+    if (locked()) { state.view = 'home'; adminRows = null; }
+    render();
+  }
+  // The session ended or there is none: lock the app.
+  function lock() {
+    role = null; adminRows = null;
+    write(K.access, null);
+    setStatus('signed-out');
+    setGate('signed-out');
+  }
   function signIn() {
     if (!db) return;
-    db.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } })
-      .then(({ error }) => { if (error) showConfirm(`Sign-in failed: ${error.message}`, { hideCancel: true }); });
+    db.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } }
+    }).then(({ error }) => { if (error) showConfirm(`Sign-in failed: ${error.message}`, { hideCancel: true }); });
   }
   async function signOut() {
-    if (!(await showConfirm('Sign out? Your progress stays on this device and in your account.', { confirmLabel: 'Sign out' }))) return;
-    await db.auth.signOut();
+    if (!locked() && !(await showConfirm('Sign out? The app locks until you sign in again. Your progress stays saved.', { confirmLabel: 'Sign out' }))) return;
+    const { error } = await db.auth.signOut({ scope: 'local' });
+    if (error) showConfirm('Could not sign out. Check your connection and try again.', { hideCancel: true });
   }
   // A different account on the same browser must not inherit the previous one's progress.
+  // Only called for allowed accounts, so a refused sign-in never clears anything.
   function claimBrowser(id) {
     const owner = read(K.owner, null);
     if (owner && owner !== id) {
@@ -250,15 +277,16 @@
     write(K.owner, id);
   }
 
-  async function init() {
-    backfill();
-    let config = null;
+  async function connect() {
+    if (db || connecting) return;
+    connecting = true;
     try {
+      let config = null;
       const res = await fetch('/api/config', { cache: 'no-store' });
+      // No cloud configured (local copy or GitHub Pages): there is nothing to sign in to.
+      if (res.status === 404) { setGate('open'); return; }
       if (res.ok) config = await res.json();
-    } catch (e) {}
-    if (!config || !config.url || !config.key) return; // no cloud: stay local
-    try {
+      if (!config || !config.url || !config.key) throw new Error('Sign-in settings unavailable');
       await new Promise((resolve, reject) => {
         const s = document.createElement('script');
         s.src = SUPABASE_JS; s.onload = resolve; s.onerror = () => reject(new Error('Could not load Supabase'));
@@ -269,16 +297,27 @@
         const next = session ? session.user : null;
         const switched = (next && next.id) !== (user && user.id);
         user = next;
-        if (!user) { role = null; adminRows = null; setStatus('signed-out'); return; }
+        // An empty session can also mean "offline", so only a real sign-out locks here.
+        if (event === 'SIGNED_OUT') { lock(); return; }
+        if (!user) return;
+        if (!read(K.access, null)) setGate('checking');
         // Supabase must not be called from inside this callback, hence the timeout.
-        if (switched) setTimeout(() => { claimBrowser(user.id); syncNow(); }, 0);
+        if (switched) setTimeout(syncNow, 0);
       });
-      const { data } = await db.auth.getSession();
-      if (!data.session) setStatus('signed-out');
+      const { data, error } = await db.auth.getSession();
+      if (!data.session) {
+        if (error) fail(error);
+        else lock();
+      }
     } catch (e) { fail(e); }
+    finally { connecting = false; }
+  }
+  function init() {
+    backfill();
+    return connect();
   }
 
-  window.addEventListener('online', () => syncNow());
+  window.addEventListener('online', () => { if (db) syncNow(); else connect(); });
   document.addEventListener('visibilitychange', () => {
     if (!user) return;
     if (document.visibilityState === 'visible') syncNow();
@@ -434,6 +473,29 @@
     if (state.view === 'progress' && tab === 'admin') render();
   }
 
+  function renderGate() {
+    stopTimer();
+    const message = {
+      checking: 'Checking your sign-in…',
+      'signed-out': 'Sign in to use the app.',
+      denied: statusText(),
+      unreachable: 'Could not check your sign-in. Connect to the internet and try again.'
+    }[gate];
+    const button = (action, label, style) => `<button class="btn ${style}" data-action="${action}">${label}</button>`;
+    const buttons = {
+      checking: '',
+      'signed-out': button('pg-signin', 'Sign in with Google', 'btn-primary'),
+      denied: button('pg-signout', 'Use another account', 'btn-primary'),
+      unreachable: button('pg-retry', 'Try again', 'btn-primary')
+    }[gate];
+    app.innerHTML = `
+      <div class="panel p-5 text-center flex flex-col items-center gap-4 mt-6">
+        <h1 class="serif text-2xl">MSc Ag Entrance Prep</h1>
+        <p class="text-sm wrap-any" role="status" ${soft}>${escapeHtml(message)}</p>
+        ${buttons}
+      </div>`;
+  }
+
   function renderView() {
     stopTimer();
     const tabs = [['overview', 'Scores'], ['topics', 'Weak topics'], ['wrong', 'Wrong answers']];
@@ -490,11 +552,12 @@
     else if (action === 'pg-tab') { tab = el.dataset.tab; adminRows = null; render(); if (tab === 'admin') loadAdmin(); }
     else if (action === 'pg-signin') signIn();
     else if (action === 'pg-signout') signOut();
+    else if (action === 'pg-retry') location.reload();
     else if (action === 'pg-practise') practiseWrong();
     else if (action === 'pg-sync') { adminRows = null; render(); loadAdmin(); }
     else if (action === 'pg-export') exportBackup();
     else if (action === 'pg-delete') deleteAttempt(el.dataset.id);
   });
 
-  window.Progress = { init, onSubmit, onProgress, onGenerated, onUsed, accountBar, renderView };
+  window.Progress = { init, onSubmit, onProgress, onGenerated, onUsed, accountBar, renderView, locked, renderGate };
 })();
